@@ -13,7 +13,7 @@
 # batterycharging dischargecheck -> show how much current is flowing out of (or into) the battery right now
 # batterycharging --update  -> replace this script with the latest release, if that is newer
 # batterycharging --version -> print the version
-VERSION=1.0.21
+VERSION=1.0.22
 RELEASE="https://github.com/anarchy89/batterycharging/releases/latest/download/batterycharging"
 D=com.apple.smartcharging.topoffprotection
 DIR="/Library/Application Support/batterycharging"
@@ -52,6 +52,20 @@ usage: batterycharging <command>
 
 More: https://github.com/anarchy89/batterycharging
 HELP
+}
+# Optimized Battery Charging: macOS can add its own lower limit (often 80%) on top of ours when it
+# predicts you will not need a full battery yet. Prints that limit; prints nothing when it is not active.
+# Read from pmset, so no password is needed.
+obclimit() {
+  pmset -g battlimit 2>/dev/null | awk '/chargeSocLimitReason = optimizedBatteryCharging/ {o=1}
+    o && /chargeSocLimitSoc = / {gsub(/[^0-9]/,""); if (m=="" || $0<m) m=$0; o=0}
+    /^ *}/ {o=0} END {if (m!="") print m}'
+}
+obcwarn() {   # $1: the level we want to charge to
+  local o; o=$(obclimit)
+  [[ -n "$o" && -n "$1" ]] && (( $1 > o )) || return 0
+  echo "Warning: Optimized Battery Charging is on and holds the battery at $o%, so it will not charge past $o%."
+  echo "To charge to $1%, turn it off in System Settings > Battery (choose 'Turn Off', not 'Until Tomorrow')."
 }
 warn()    {   # a hold never charges back up unless 'range' is set
   if [[ -f "$RANGE" ]] && read -r low high < "$RANGE"; then
@@ -226,6 +240,11 @@ case "$1" in
     [[ -n "$was" ]] && echo "  'on' restores: $was"
     echo
     echo "What you can do:"
+    o=$(obclimit)
+    if [[ -n "$o" && -n "$lim" ]] && (( lim > o )); then
+      echo "  ! Optimized Battery Charging is on and holds the battery at $o%, below the current limit of $lim%."
+      echo "    It will not charge past $o% until you turn it off in System Settings > Battery."
+    fi
     if running; then
       [[ "$0" -nt "$PID" ]] && \
         echo "  ! This hold was started before the script was last updated. To use the new version," && \
@@ -276,6 +295,7 @@ case "$1" in
       echo "Already at $(pct)% (>= $2%): holding here. Charge can only go down until 'batterycharging on'."
     fi
     warn
+    obcwarn "$2"
     ;;
   maintain)
     [[ "$2" =~ ^[0-9]+$ ]] && n=$((10#$2)) && (( n >= 1 && n <= 100 )) \
@@ -299,6 +319,7 @@ case "$1" in
     fi
     [[ -n "$had" ]] && echo "Range removed. To use it again later, run 'batterycharging range $had'."
     echo "To stop: 'batterycharging on' for normal charging or 'batterycharging off' to hold without charging."
+    obcwarn "$n"
     ;;
   on)
     had=; [[ -f "$RANGE" ]] && read -r rl rh < "$RANGE" && had="$rl $rh"
@@ -328,6 +349,7 @@ case "$1" in
     (( low >= 1 && high <= 100 )) || { echo "Both values must be whole numbers from 1 to 100."; echo "$usage"; exit 1; }
     sudo "$0" _range "$low" "$high" || exit 1
     echo "Range on: below $low% it charges back up to $high%, then holds again."
+    obcwarn "$high"
     p=$(pct)
     # range also does what 'off' does: start a hold unless one is already running
     if ! running; then
