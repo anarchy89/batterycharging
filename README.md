@@ -307,7 +307,8 @@ How it differs from a hold:
 
 - **Switching:** `batterycharging off`, `to N` or `range` turns maintain off and starts a hold. `batterycharging maintain N` during a hold ends the hold and removes its range. `batterycharging on` ends either and restores your previous charge limit.
 - **Going down a long way:** if the battery is 10 points or more above the level, the command says how far it has to drop and asks before starting, because the Mac will be running from the battery the whole time.
-- **How often it tops up is not known.** I have not measured how far the battery has to fall before macOS charges it back up.
+- **How far it falls before topping up:** about five points, going by one user's report. On an M2 MacBook Pro on macOS 27.2.1 with `maintain 60`, the battery drifted down to 55% over two weeks before macOS charged it back up to 60% and stopped. So the microcharging is occasional rather than constant. This is one report, not a measurement of my own.
+- **Calibration still applies:** macOS's periodic full charge ignores the `maintain` level too. The same user saw a day of charging past 60% that ended once the calibration had finished; see [Notes & limitations](#notes--limitations).
 
 ### What the charger light tells you
 
