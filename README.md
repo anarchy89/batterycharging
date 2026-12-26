@@ -326,7 +326,7 @@ So after `batterycharging off` the light turns green even though the battery is 
 | After this | The battery actually | Time taken |
 |---|---|---|
 | `batterycharging on` | starts charging | about 20 to 45 seconds |
-| `batterycharging off` or `range off` during a recharge | stops charging | about 1 to 2 minutes |
+| `batterycharging off` or `range off` during a recharge | stops charging (after `off` with a `range` on, charging starts again if the battery is still below the low value) | about 1 to 2 minutes |
 | a `range` reaching its low value | starts charging | within about 2 minutes |
 
 So allow two or three minutes before deciding a command has not worked. During that time the light may already be green while the battery is still charging. `batterycharging dischargecheck` shows what the battery is really doing.

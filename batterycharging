@@ -13,7 +13,7 @@
 # batterycharging dischargecheck -> show how much current is flowing out of (or into) the battery right now
 # batterycharging --update  -> replace this script with the latest release, if that is newer
 # batterycharging --version -> print the version
-VERSION=1.0.23
+VERSION=1.0.24
 RELEASE="https://github.com/anarchy89/batterycharging/releases/latest/download/batterycharging"
 D=com.apple.smartcharging.topoffprotection
 DIR="/Library/Application Support/batterycharging"
@@ -302,12 +302,19 @@ case "$1" in
     fi
     ;;
   off)
-    running && { echo "Already holding."; [[ -f "$RANGE" ]] && warn; exit 0; }
     sudo -v || exit 1
-    sudo nohup "$0" _loop >/dev/null 2>&1 &
     p=$(pct); ceiling
+    if running; then
+      # a limit above the battery means it is still charging up ('to N' or a range): a new hold ends that
+      lim=$(sudo defaults read $D mclLimitValue 2>/dev/null)
+      [[ "$lim" =~ ^[0-9]+$ && -n "$p" ]] && (( lim > p )) || { echo "Already holding."; [[ -f "$RANGE" ]] && warn; exit 0; }
+    fi
+    sudo nohup "$0" _loop >/dev/null 2>&1 &
     if [[ -n "$p" ]] && (( ceil && p > ceil )); then echo "Charging off."; drainnote "$p"
     else echo "Charging off: holding at $p%. Charge can only go down until 'batterycharging on'."; fi
+    if [[ -f "$RANGE" && -n "$p" ]] && read -r low high < "$RANGE" && (( p < low )); then
+      echo "The battery is below the range's lower limit of $low%, so it starts charging again within about a minute."
+    fi
     warn
     ;;
   to)
