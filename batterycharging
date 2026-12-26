@@ -13,7 +13,7 @@
 # batterycharging dischargecheck -> show how much current is flowing out of (or into) the battery right now
 # batterycharging --update  -> replace this script with the latest release, if that is newer
 # batterycharging --version -> print the version
-VERSION=1.0.22
+VERSION=1.0.23
 RELEASE="https://github.com/anarchy89/batterycharging/releases/latest/download/batterycharging"
 D=com.apple.smartcharging.topoffprotection
 DIR="/Library/Application Support/batterycharging"
@@ -31,6 +31,20 @@ setlim()  {   # runs as root
 saveorig() {   # runs as root: remember the charge limit to put back on 'on', once
   [[ -f "$SAVED" ]] || echo "$(defaults read $D MCLFeatureState 2>/dev/null || echo none) \
 $(defaults read $D mclLimitValue 2>/dev/null || echo 100)" > "$SAVED"
+}
+# with a range on, a hold is not left above the range's upper limit or 80% (whichever is higher).
+# Sets ceil to that level, 0 without a range
+ceiling() {
+  local low high; ceil=0
+  [[ -f "$RANGE" ]] && read -r low high < "$RANGE" && [[ "$high" =~ ^[0-9]+$ ]] || return 0
+  ceil=$(( high > 80 ? high : 80 ))
+}
+# $1: the battery level, $2: where it is brought down to (default: the ceiling, which the caller sets)
+drainnote() {
+  local to=${2:-$ceil}
+  [[ -n "$1" ]] && (( to && $1 > to )) || return 0
+  echo "The range is on and the battery is above $to%: within a minute the limit drops to $to% and macOS"
+  echo "runs the Mac from the battery, even on the charger, until it is down to $to%. Then it holds there."
 }
 help()    {
   cat <<HELP
@@ -138,7 +152,13 @@ case "$1" in
       echo "  - Kept the charge limit at $target%: the battery is at $p%, so it carries on charging up to"
       echo "    $target% and then holds there."
     else
-      echo "  - Set the charge limit to $p%, the current battery level. It follows the battery down from here."
+      ceiling
+      if [[ -n "$p" ]] && (( ceil && p > ceil )); then
+        echo "  - Set the charge limit to $ceil%: the range is on and the battery is at $p%, so the Mac runs from"
+        echo "    the battery until it is down to $ceil%. It follows the battery down from there."
+      else
+        echo "  - Set the charge limit to $p%, the current battery level. It follows the battery down from here."
+      fi
     fi
     if [[ -f "$SAVED" ]] && read -r st sl < "$SAVED"; then
       [[ "$st" == 1 ]] || sl=100
@@ -162,9 +182,11 @@ case "$1" in
     pmset -g batt | tail -1 | sed -e 's/^[^)]*)[[:space:]]*/  Battery: /' -e 's/ present:.*//'
     echo
     echo "macOS refreshes this reading about every half minute, so the three lines are often the same."
-    echo "During a hold it should be 0 mA. After the battery level drops a point it can show a negative"
-    echo "number for a while: wait about a minute after the drop, check with 'batterycharging status' that"
-    echo "Battery and Current limit show the same percentage, then run this again."
+    echo "During a hold it should be 0 mA, unless the battery is above the limit (for example when a range"
+    echo "brings it down): then the Mac runs from the battery until it is down there. After the battery level"
+    echo "drops a point it can also show a negative number for a while: wait about a minute after the drop,"
+    echo "check with 'batterycharging status' that Battery and Current limit show the same percentage, then"
+    echo "run this again."
     ;;
   status)
     batt=$(pmset -g batt); p=$(pct)
@@ -196,6 +218,7 @@ case "$1" in
     if [[ -z "$lim" ]]; then note=
     elif [[ -n "$cu" && -n "$high" && "$lim" == "$high" ]]; then note=" (charging up to the upper limit)"
     elif [[ -n "$cu" ]]; then note=" (charging up to this, then follows the battery down)"
+    elif running && [[ -n "$p" ]] && (( lim < p )); then note=" (the battery is above this: the Mac runs from the battery until it is down here)"
     elif running && [[ -n "$high" ]]; then note=" (follows the battery down until the lower limit)"
     elif running; then note=" (follows the battery down)"
     elif [[ -n "$mt" ]]; then note=" (kept here by maintain)"
@@ -282,20 +305,29 @@ case "$1" in
     running && { echo "Already holding."; [[ -f "$RANGE" ]] && warn; exit 0; }
     sudo -v || exit 1
     sudo nohup "$0" _loop >/dev/null 2>&1 &
-    echo "Charging off: holding at $(pct)%. Charge can only go down until 'batterycharging on'."
+    p=$(pct); ceiling
+    if [[ -n "$p" ]] && (( ceil && p > ceil )); then echo "Charging off."; drainnote "$p"
+    else echo "Charging off: holding at $p%. Charge can only go down until 'batterycharging on'."; fi
     warn
     ;;
   to)
-    [[ "$2" =~ ^[0-9]+$ ]] && (( $2 >= 1 && $2 <= 100 )) || { echo "usage: batterycharging to <1-100>"; exit 1; }
+    [[ "$2" =~ ^[0-9]+$ ]] && n=$((10#$2)) && (( n >= 1 && n <= 100 )) || { echo "usage: batterycharging to <1-100>"; exit 1; }
     sudo -v || exit 1
-    sudo nohup "$0" _loop "$2" >/dev/null 2>&1 &
-    if (( $(pct) < $2 )); then
-      echo "Charging to $2%, then holding. Charge can only go down after that until 'batterycharging on'."
+    # a range would bring the battery back down from N: N above its ceiling removes the range
+    ceiling; had=
+    if (( ceil && n > ceil )) && read -r rl rh < "$RANGE"; then had="$rl $rh"; sudo rm -f "$RANGE"; ceil=0; fi
+    sudo nohup "$0" _loop "$n" >/dev/null 2>&1 &
+    p=$(pct)
+    if [[ -n "$p" ]] && (( p < n )); then
+      echo "Charging to $n%, then holding. Charge can only go down after that until 'batterycharging on'."
+    elif [[ -n "$p" ]] && (( ceil && p > ceil )); then
+      echo "Already at $p% (>= $n%)."; drainnote "$p"
     else
-      echo "Already at $(pct)% (>= $2%): holding here. Charge can only go down until 'batterycharging on'."
+      echo "Already at $p% (>= $n%): holding here. Charge can only go down until 'batterycharging on'."
     fi
+    [[ -n "$had" ]] && echo "Range removed: it keeps the battery at or below $(( rh > 80 ? rh : 80 ))%. To use it again later, run 'batterycharging range $had'."
     warn
-    obcwarn "$2"
+    obcwarn "$n"
     ;;
   maintain)
     [[ "$2" =~ ^[0-9]+$ ]] && n=$((10#$2)) && (( n >= 1 && n <= 100 )) \
@@ -350,19 +382,26 @@ case "$1" in
     sudo "$0" _range "$low" "$high" || exit 1
     echo "Range on: below $low% it charges back up to $high%, then holds again."
     obcwarn "$high"
-    p=$(pct)
+    p=$(pct); ceiling; to=$ceil
+    # a running hold already below the ceiling (as after a calibration charge) brings it down to its own level
+    if running; then
+      lim=$(sudo defaults read $D mclLimitValue 2>/dev/null)
+      [[ "$lim" =~ ^[0-9]+$ ]] && (( lim < to )) && to=$lim
+    fi
     # range also does what 'off' does: start a hold unless one is already running
     if ! running; then
       [[ -f "$MAINTAIN" ]] && echo "Maintain is off now; a hold takes over."
       sudo nohup "$0" _loop >/dev/null 2>&1 &
-      echo "Charging off: holding at $p%. The limit follows the battery down until 'batterycharging on'."
+      if [[ -n "$p" ]] && (( p > to )); then echo "Charging off."
+      else echo "Charging off: holding at $p%. The limit follows the battery down until 'batterycharging on'."; fi
     fi
-    if [[ -n "$p" ]] && (( p > high )); then
-      echo "Note: the battery is at $p%, above this range. A hold does not discharge it, so it is not brought down"
-      echo "to $high%: it drifts down by itself. Once it falls below $low% it charges to $high% and from then on it"
-      echo "stays between $low% and $high%."
-      echo "To get into the range sooner, unplug the charger until the battery is down to $high% or lower, then"
-      echo "plug it back in. Waiting works just as well."
+    if [[ -n "$p" ]] && (( p > to )); then
+      drainnote "$p" "$to"
+      echo "From there it follows the battery down as you use the Mac. Once it falls below $low% it charges to"
+      echo "$high% and from then on it stays between $low% and $high%."
+    elif [[ -n "$p" ]] && (( p > high )); then
+      echo "Note: the battery is at $p%, above this range. It is held here and follows the battery down as you"
+      echo "use the Mac. Once it falls below $low% it charges to $high% and from then on it stays between $low% and $high%."
     elif [[ -n "$p" ]] && (( p < low )); then
       echo "Note: the battery is at $p%, below this range. It starts charging to $high% within about a minute."
     fi
@@ -389,6 +428,9 @@ case "$1" in
             # range off or its new high value is already reached: stop charging and hold here
             if [[ -z "$high" ]] || (( high <= p )); then target=$p; break; fi
             if (( high != target )); then target=$high; setlim "$target"; fi
+          else
+            # a range set during 'to N': do not charge past its ceiling only to bring the battery down again
+            ceiling; if (( ceil && target > ceil )); then target=$ceil; setlim "$target"; fi
           fi
           (( p >= target )) && break
           # firmware may settle a point or two short of the limit: treat that as done
@@ -398,16 +440,30 @@ case "$1" in
         hold=$(pct); [[ -z "$hold" ]] && hold=$target
         (( hold > target )) && hold=$target
       fi
-      setlim "$hold"
       target=; ranged=; base=$hold   # base: the lowest level of this hold, for the two-point allowance below
+      # capped: the hold was lowered to the ceiling and the battery is still coming down to it
+      capped=; ceiling
+      if (( ceil && hold > ceil )); then hold=$ceil; base=$((hold - 2)); capped=1; fi
+      setlim "$hold"
       while sleep 60; do
         p=$(pct); [[ -z "$p" ]] && continue
+        ceiling
         # follow the battery down. Also follow a rise of up to two points above the lowest level of
         # this hold (charging that was still finishing when the hold began or a wobble in the
-        # reading): a limit left below the battery makes the Mac run from the battery to get back
-        # down to it. Anything higher is not followed, however slowly it gets there.
-        if (( p < hold )); then hold=$p; base=$p; setlim "$hold"
-        elif (( p > hold && p <= base + 2 )); then hold=$p; setlim "$hold"; fi
+        # reading), but not past the ceiling: a limit left below the battery makes the Mac run from
+        # the battery to get back down to it. Anything higher is not followed, however slowly it gets there.
+        if (( p < hold )); then hold=$p; base=$p; capped=; setlim "$hold"
+        # a range came on or was lowered while the hold was above its ceiling: bring the hold down to it.
+        # No allowance above it: a reading on the way down would raise it again
+        elif (( ceil && hold > ceil )); then hold=$ceil; base=$((hold - 2)); capped=1; setlim "$hold"
+        # the battery is down to the ceiling: from here it is an ordinary hold
+        elif [[ -n "$capped" ]] && (( p == hold )); then capped=; base=$p
+        # range turned off or raised while the battery was coming down: stop there or at the new ceiling
+        elif [[ -n "$capped" ]] && (( p > hold && (ceil == 0 || ceil > hold) )); then
+          hold=$(( ceil && ceil < p ? ceil : p ))
+          if (( hold == p )); then base=$p; capped=; else base=$((hold - 2)); fi
+          setlim "$hold"
+        elif (( p > hold && p <= base + 2 && (ceil == 0 || p <= ceil) )); then hold=$p; setlim "$hold"; fi
         # range (only if 'batterycharging range' was set): below LOW, charge up to HIGH
         if [[ -f "$RANGE" ]] && read -r low high < "$RANGE" && [[ -n "$high" ]] && (( p < low )); then
           target=$high; ranged=1; break
